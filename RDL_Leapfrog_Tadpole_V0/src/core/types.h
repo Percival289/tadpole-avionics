@@ -15,6 +15,7 @@ enum alertLevel {
 
 struct ImuData
 {
+    // Signed MPU6050 counts in sensor axes (identical in real and HIL modes).
     float ax;
     float ay;
     float az;
@@ -22,6 +23,16 @@ struct ImuData
     float gx;
     float gy;
     float gz;
+};
+
+// Application stages. Only the main sketch chooses when these change.
+// Numeric values are also reported as telemetry; keep the paired wire mapping.
+enum class FlightStage : uint32_t {
+    Booting = 0,
+    WaitingForStart = 1,
+    EngineBurn = 2,
+    Complete = 3,
+    Aborted = 4
 };
 
 struct Sensors
@@ -32,6 +43,7 @@ struct Sensors
 };
 
 struct Settings{
+    bool HIL_mode = true; // Change to false, rebuild and upload for real I2C sensors.
     bool testMode = true;
     bool showTimestamps = false;
     alertLevel minLevel = L_DEBUG; // all messages show

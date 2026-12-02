@@ -1,8 +1,12 @@
 {
-    "port": "COM4",
-    "configuration": "FlashFreq=80,UploadSpeed=921600,DebugLevel=none,EraseFlash=none",
-    "board": "esp32:esp32:esp32doit-devkit-v1",
-    "programmer": "esptool",
+    "port": "Port_#0003.Hub_#0001",
+    "configuration": "usb=serial2",
+    "board": "teensy:avr:teensy41",
     "sketch": "RDL_Leapfrog_Tadpole_V0\\RDL_Leapfrog_Tadpole_V0.ino",
-    "output": "./build"
+    "output": "./build",
+    "intelliSenseGen": "enable",
+    "buildPreferences": [
+        ["recipe.hooks.postbuild.1.pattern", ""],
+        ["recipe.hooks.postbuild.4.pattern", ""]
+    ]
 }

@@ -1,3 +1,7 @@
 {
-    "arduino.disableIntelliSenseAutoGen": true
+    "arduino.useArduinoCli": true,
+    "arduino.disableIntelliSenseAutoGen": false,
+    "arduino.additionalLibraryFolders": [
+        "../LeapfrogHIL/firmware/libraries"
+    ]
 }
