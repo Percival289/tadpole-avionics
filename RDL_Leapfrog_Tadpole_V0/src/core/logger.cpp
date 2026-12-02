@@ -5,7 +5,7 @@
 void logMessage(alertLevel lvl, const char* src, const char* msg) {
 
   // TODO: should not just return, eventually should skip to log to disk and then skip the serial
-  if (!settings.testMode) return;
+  //if (!settings.testMode) return;
 
   // minLevel allows the selection of errors or warnings only etc.
   if (lvl < settings.minLevel) return;
@@ -27,6 +27,10 @@ void logMessage(alertLevel lvl, const char* src, const char* msg) {
   }
   
   // Print log message on newline
+
+  // TODO: Log time since engine start or just total time, or both?
+  //uint32_t timeElapsedInStage = 0;
+
   Serial.printf("\n[%6.3f][%s] %-25s", millis() / 1000.0, LEVEL_NAMES[lvl], msg); // Show message
   if (settings.useSerialColors) Serial.print(ANSI_RESET); // Reset colors
 

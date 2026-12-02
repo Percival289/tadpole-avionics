@@ -44,7 +44,7 @@ struct Sensors
 
 struct Settings{
     bool HIL_mode = true; // Change to false, rebuild and upload for real I2C sensors.
-    bool testMode = true;
+    bool testMode = false;
     bool showTimestamps = false;
     alertLevel minLevel = L_DEBUG; // all messages show
     bool useSerialColors = true;
@@ -60,6 +60,8 @@ struct Timestamps {
     unsigned long bootTime = 0;
     unsigned long setupCompleteTime = 0;
     unsigned long setupDuration = 0;
+    unsigned long launchTime = 0;
+    unsigned long completeTime = 0;
 };
 
 struct Pins{
