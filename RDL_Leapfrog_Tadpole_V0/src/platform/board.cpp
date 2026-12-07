@@ -2,165 +2,449 @@
 #include "device_bus.h"
 #include "imu_registers.h"
 #include "../core/state.h"
+
 #include <Wire.h>
 #include <LeapfrogHIL.h>
 
-// Keep the boot console on Serial and HIL packets on SerialUSB1. This is a
-// board build setting, independent of the runtime HIL_mode sensor selection.
+// Serial carries readable console output. SerialUSB1 carries HIL packets.
+// This USB setting is required even when the sensor mode is set to real.
 #if defined(__IMXRT1062__) && !defined(USB_DUAL_SERIAL) && !defined(USB_TRIPLE_SERIAL)
 #error "Tadpole requires USB Type: Dual Serial (usb=serial2); check the board configuration before uploading."
 #endif
 
 namespace {
-bool hilMode = false;
+
+// HIL connection settings.
+constexpr uint32_t sensorTimeoutMs = 100;
+constexpr uint32_t bootWaitTimeoutMs = 60000;
+constexpr uint32_t heartbeatIntervalMs = 250;
+constexpr uint32_t statusIntervalMs = 100;
+constexpr int maxReceiveBytes = 1024;
+
+constexpr std::size_t maxRegisterReadBytes = 14;
+
+// Sensor model used only by the HIL backend.
 device_bus::ImuRegisters imu;
+
+// Incoming packet parser and outgoing board status.
 hil::Parser parser;
 hil::BoardStatusPayload status{};
-uint32_t txSequence = 0, lastSampleMs = 0, lastHeartbeatMs = 0, lastStatusMs = 0;
-uint64_t lastSampleUs = 0;
-bool haveSample = false, beginRequested = false, setupReleased = false;
+
+bool hilMode = false;
+bool haveSample = false;
+bool beginRequested = false;
+bool setupReleased = false;
 bool startRequested = false;
+
+uint32_t transmitSequence = 0;
+uint32_t lastSampleReceivedMs = 0;
+uint32_t lastHeartbeatMs = 0;
+uint32_t lastStatusMs = 0;
+
+// The simulator's sensor timestamp is separate from the board's local clock.
+uint64_t lastSensorTimestampUs = 0;
 uint64_t lastCommandSampleUs = 0;
 
-bool fresh() { return haveSample && static_cast<uint32_t>(millis() - lastSampleMs) <= 100; }
+// Check that the simulator is still providing recent sensor data.
+bool haveFreshSample() {
+
+    if (!haveSample) {
+        return false;
+    }
+
+    const uint32_t sampleAgeMs = millis() - lastSampleReceivedMs;
+
+    return sampleAgeMs <= sensorTimeoutMs;
+}
 
 #if defined(USB_DUAL_SERIAL) || defined(USB_TRIPLE_SERIAL)
+
+// Try to send a complete packet without waiting for USB buffer space.
 bool send(const hil::Frame& frame) {
-    return SerialUSB1 && SerialUSB1.availableForWrite() >= static_cast<int>(frame.size) &&
-           SerialUSB1.write(frame.bytes, frame.size) == frame.size;
+
+    if (!SerialUSB1) {
+        return false;
+    }
+
+    const int availableBytes = SerialUSB1.availableForWrite();
+
+    if (availableBytes < static_cast<int>(frame.size)) {
+        return false;
+    }
+
+    const auto bytesWritten = SerialUSB1.write(frame.bytes, frame.size);
+
+    return bytesWritten == frame.size;
 }
-void restart() {
-    // Cortex-M7 SYSRESETREQ: resets the MCU and runs the normal Arduino entry.
-    // This does not enter the programming bootloader or call setup() manually.
+
+// Reset the processor so Arduino runs setup() again.
+// This does not build firmware, upload it or enter the programming bootloader.
+void restartBoard() {
+
     __asm__ volatile("dsb" ::: "memory");
     SCB_AIRCR = 0x05FA0004;
     __asm__ volatile("dsb" ::: "memory");
-    while (true) {}
+
+    // Stay here until the processor reset takes effect.
+    while (true) {
+    }
 }
+
+// Handle a complete host-control packet from the parser.
+void handleHostControl() {
+
+    hil::HostControlPayload control{};
+    std::memcpy(&control, parser.payload, sizeof(control));
+
+    const auto command = static_cast<hil::HostCommand>(control.command);
+
+    switch (command) {
+
+    case hil::HostCommand::Restart:
+
+        restartBoard();
+        break;
+
+    case hil::HostCommand::BeginBoot:
+
+        // Accept the boot handshake only before setup has been released.
+        if (!setupReleased && control.sessionId != 0) {
+            status.sessionId = control.sessionId;
+            beginRequested = true;
+        }
+
+        break;
+
+    case hil::HostCommand::StartFlight:
+
+        // Remember the input. The sketch decides whether to start its sequence.
+        if (setupReleased && status.sessionId != 0 && control.sessionId == status.sessionId) {
+            startRequested = true;
+        }
+
+        break;
+
+    default:
+
+        break;
+    }
+}
+
+// Update the simulated IMU from one complete measurement packet.
+void handleSensorData() {
+
+    if (!beginRequested) {
+        return;
+    }
+
+    hil::SensorPayload sample{};
+    std::memcpy(&sample, parser.payload, sizeof(sample));
+
+    if (!hil::ValidSensors(sample)) {
+        return;
+    }
+
+    // Ignore repeated samples and samples older than the last accepted one.
+    if (parser.header.timestampUs <= lastSensorTimestampUs) {
+        return;
+    }
+
+    imu.sample(sample.accelerationBodyMps2, sample.angularVelocityBodyRadps, sample.temperatureC);
+
+    lastSensorTimestampUs = parser.header.timestampUs;
+    lastSampleReceivedMs = millis();
+    haveSample = true;
+}
+
+// Process a limited amount of incoming data, then send any status packets due.
 void transportPoll() {
-    for (int i = 0; i < 1024 && SerialUSB1.available(); ++i) {
-        if (!parser.Feed(static_cast<uint8_t>(SerialUSB1.read()))) continue;
-        if (parser.header.type == static_cast<uint8_t>(hil::PacketType::HostControl)) {
-            hil::HostControlPayload control{};
-            std::memcpy(&control, parser.payload, sizeof(control));
-            if (control.command == static_cast<uint32_t>(hil::HostCommand::Restart)) restart();
-            if (!setupReleased && control.sessionId &&
-                control.command == static_cast<uint32_t>(hil::HostCommand::BeginBoot)) {
-                status.sessionId = control.sessionId;
-                beginRequested = true;
-            }
-            // Queue an input only. The sketch checks the current stage and
-            // decides whether this request is allowed to start its sequence.
-            if (setupReleased && control.sessionId == status.sessionId && status.sessionId &&
-                control.command == static_cast<uint32_t>(hil::HostCommand::StartFlight))
-                startRequested = true;
-        } else if (parser.header.type == static_cast<uint8_t>(hil::PacketType::SensorData) && beginRequested) {
-            hil::SensorPayload sample{};
-            std::memcpy(&sample, parser.payload, sizeof(sample));
-            if (!hil::ValidSensors(sample) || parser.header.timestampUs <= lastSampleUs) continue;
-            imu.sample(sample.accelerationBodyMps2, sample.angularVelocityBodyRadps, sample.temperatureC);
-            lastSampleUs = parser.header.timestampUs;
-            lastSampleMs = millis();
-            haveSample = true;
+
+    for (int bytesRead = 0; bytesRead < maxReceiveBytes && SerialUSB1.available(); ++bytesRead) {
+
+        const uint8_t byte = static_cast<uint8_t>(SerialUSB1.read());
+        const bool packetComplete = parser.Feed(byte);
+
+        if (!packetComplete) {
+            continue;
+        }
+
+        const auto packetType = static_cast<hil::PacketType>(parser.header.type);
+
+        if (packetType == hil::PacketType::HostControl) {
+            handleHostControl();
+        } else if (packetType == hil::PacketType::SensorData) {
+            handleSensorData();
         }
     }
+
     const uint32_t now = millis();
-    if (now - lastHeartbeatMs >= 250) {
-        if (send(hil::Encode(hil::PacketType::Heartbeat,
-                 hil::HeartbeatPayload{hil::FirmwareVersion, hil::SensorActuatorCapability | hil::TadpoleBootCapability},
-                 txSequence++, static_cast<uint64_t>(now) * 1000))) lastHeartbeatMs = now;
+
+    // Heartbeat tells the simulator that this firmware is communicating.
+    if (now - lastHeartbeatMs >= heartbeatIntervalMs) {
+
+        hil::HeartbeatPayload heartbeat{};
+        heartbeat.firmwareVersion = hil::FirmwareVersion;
+        heartbeat.capabilities = hil::SensorActuatorCapability | hil::TadpoleBootCapability;
+
+        const auto frame =
+            hil::Encode(hil::PacketType::Heartbeat, heartbeat, transmitSequence, static_cast<uint64_t>(now) * 1000);
+
+        ++transmitSequence;
+
+        if (send(frame)) {
+            lastHeartbeatMs = now;
+        }
     }
-    if (now - lastStatusMs >= 100) {
-        if (send(hil::Encode(hil::PacketType::BoardStatus, status, txSequence++, lastSampleUs))) lastStatusMs = now;
+
+    // Board status contains boot progress, flight stage and sensor diagnostics.
+    if (now - lastStatusMs >= statusIntervalMs) {
+
+        const auto frame = hil::Encode(hil::PacketType::BoardStatus, status, transmitSequence, lastSensorTimestampUs);
+
+        ++transmitSequence;
+
+        if (send(frame)) {
+            lastStatusMs = now;
+        }
     }
 }
+
 #else
+
+// Builds without a second USB serial interface have no HIL transport.
 void transportPoll() {}
+
 #endif
+
 }
 
 namespace board {
+
+// Return the mode chosen at the start of setup().
 bool usingHil() { return hilMode; }
+
+
 void begin() {
-    hilMode = settings.HIL_mode; // Latch once; changing a live backend is unsupported.
-    if (!hilMode) return;
-    // USB is initialized by the Teensy core before setup(). Preserve all the
-    // sketch's Serial output by opening its console before releasing this gate.
-    const uint32_t start = millis();
-    while (static_cast<uint32_t>(millis() - start) < 60000) {
+
+    // Get value from settings
+    hilMode = settings.HIL_mode;
+
+    // Real flight
+    if (!hilMode) {
+        return;
+    }
+
+
+    //================================ HIL ONLY =======================================
+
+    // Wait for the simulator, console and fresh measurements before boot output.
+    // The Teensy core has already initialized USB before Arduino calls setup().
+    const uint32_t waitStartedMs = millis();
+
+    while (static_cast<uint32_t>(millis() - waitStartedMs) < bootWaitTimeoutMs) {
+
         transportPoll();
-        if (Serial && beginRequested && fresh()) {
+
+        if (Serial && beginRequested && haveFreshSample()) {
+
             setupReleased = true;
             status.stage = static_cast<uint32_t>(hil::BootStage::SetupRunning);
+
             return;
         }
+
         delay(1);
     }
-    // No valid input -> normal imu.begin()/read() fail; no fabricated success.
+
+    // Continue after timeout. Normal sensor checks decide whether boot succeeds.
     setupReleased = true;
 }
+
 void poll() {
-    if (!hilMode) return;
+
+    // Real flight
+    if (!hilMode) {
+        return;
+    }
+
+    //================================ HIL ONLY =======================================
+
     status.stage = static_cast<uint32_t>(hil::BootStage::LoopRunning);
     transportPoll();
+
 }
+
 bool takeStartRequest() {
+
     const bool requested = startRequested;
-    startRequested = false; // A held/repeated packet cannot act as a held button.
+
+    // Each pending request can be consumed only once.
+    startRequested = false;
+
     return requested;
 }
+
 void reportFlightStatus(FlightStage stage, uint32_t burnElapsedMs) {
+
     status.flightStage = static_cast<uint32_t>(stage);
     status.burnElapsedMs = burnElapsedMs;
+
+    // TODO: Send telemetry and record to onboard storage
+
 }
+
+void publishFlightOutputs(FlightStage stage, uint32_t burnElapsedMs, float thrustNewtons) {
+
+    reportFlightStatus(stage, burnElapsedMs);
+    setEngineThrust(thrustNewtons);
+
+}
+
 void setEngineThrust(float newtons) {
-    // No throttle schedule or burn timer belongs here: this is just an output
-    // adapter. Real valve/engine hardware output is not implemented yet.
+
+    // The sketch owns the throttle schedule and burn timer.
     status.commandedThrustN = newtons;
-    if (!hilMode) return;
+
+    // Real valve and engine output drivers are not implemented yet.
+    if (!hilMode) {
+        return;
+    }
+
+    //================================ HIL ONLY =======================================
+
 #if defined(USB_DUAL_SERIAL) || defined(USB_TRIPLE_SERIAL)
-    // Refresh once per new sensor sample, even when the output is unchanged.
-    // Echoing the sample time lets the host expire a stalled flight computer.
-    if (!fresh() || lastSampleUs == lastCommandSampleUs) return;
-    const hil::ActuatorPayload output{hil::VehicleId, newtons, 0, 0, newtons > 0 ? hil::EnableEngine : 0};
-    if (send(hil::Encode(hil::PacketType::ActuatorCommand, output, txSequence++, lastSampleUs)))
-        lastCommandSampleUs = lastSampleUs;
+
+    if (!haveFreshSample()) {
+        return;
+    }
+
+    // Send at most one command per sensor sample.
+    if (lastSensorTimestampUs == lastCommandSampleUs) {
+        return;
+    }
+
+    hil::ActuatorPayload output{};
+    output.vehicleId = hil::VehicleId;
+    output.thrustNewtons = newtons;
+
+    // Gimbal angles remain centered until the sketch supplies vectoring commands.
+    output.gimbalXDegrees = 0;
+    output.gimbalYDegrees = 0;
+
+    if (newtons > 0) {
+        output.flags = hil::EnableEngine;
+    }
+
+    // Echo the sensor timestamp so the simulator can reject stale commands.
+    const auto frame = hil::Encode(hil::PacketType::ActuatorCommand, output, transmitSequence, lastSensorTimestampUs);
+
+    ++transmitSequence;
+
+    if (send(frame)) {
+        lastCommandSampleUs = lastSensorTimestampUs;
+    }
+
 #endif
 }
+
 }
 
 namespace device_bus {
-void begin() { if (!board::usingHil()) Wire.begin(); }
+
+void begin() {
+
+    static bool initialized = false;
+
+    if (initialized) {
+        return;
+    }
+
+    // Initialize the sensor bus only once.
+    initialized = true;
+
+    if (!board::usingHil()) {
+        Wire.begin();
+    }
+}
+
 bool writeRegister(uint8_t address, uint8_t reg, uint8_t value) {
-    if (board::usingHil()) return fresh() && imu.write(address, reg, value);
+
+    if (board::usingHil()) {
+
+        if (!haveFreshSample()) {
+            return false;
+        }
+
+        return imu.write(address, reg, value);
+    }
+
+    // Real hardware: send the register address followed by its new value.
     Wire.beginTransmission(address);
     Wire.write(reg);
     Wire.write(value);
+
     return Wire.endTransmission(true) == 0;
 }
+
 bool readRegisters(uint8_t address, uint8_t reg, uint8_t* bytes, std::size_t count) {
-    if (!bytes || !count || count > 14) return false;
+
+    if (bytes == nullptr || count == 0 || count > maxRegisterReadBytes) {
+        return false;
+    }
+
     if (board::usingHil()) {
-        // Called by the same driver used in flight; cache one immutable sample
-        // through the complete register burst, including raw signed decoding.
-        if (!fresh() || !imu.read(address, reg, bytes, count)) { ++status.imuReadFailures; return false; }
-        if (reg == 0x3B && count == 14) {
+
+        // Read one consistent IMU sample through the same interface as real I2C.
+        if (!haveFreshSample() || !imu.read(address, reg, bytes, count)) {
+            ++status.imuReadFailures;
+
+            return false;
+        }
+
+        // A complete IMU burst contains acceleration, temperature and gyro data.
+        if (reg == 0x3B && count == maxRegisterReadBytes) {
+
             ++status.imuReads;
+
             for (int axis = 0; axis < 3; ++axis) {
-                status.rawAccel[axis] = signedCount(bytes + axis * 2);
-                status.rawGyro[axis] = signedCount(bytes + 8 + axis * 2);
+
+                const int accelerationOffset = axis * 2;
+                const int gyroOffset = 8 + axis * 2;
+
+                status.rawAccel[axis] = signedCount(bytes + accelerationOffset);
+                status.rawGyro[axis] = signedCount(bytes + gyroOffset);
             }
         }
+
         return true;
     }
+
+    // Real hardware: select the register, then read without releasing the bus
+    // between the address write and the data read.
     Wire.beginTransmission(address);
     Wire.write(reg);
-    if (Wire.endTransmission(false) != 0) return false;
-    if (Wire.requestFrom(address, static_cast<uint8_t>(count), static_cast<uint8_t>(true)) != count) return false;
-    for (std::size_t i = 0; i < count; ++i) {
-        if (!Wire.available()) return false;
-        bytes[i] = static_cast<uint8_t>(Wire.read());
+
+    if (Wire.endTransmission(false) != 0) {
+        return false;
     }
+
+    const uint8_t requestedBytes = static_cast<uint8_t>(count);
+    const auto receivedBytes = Wire.requestFrom(address, requestedBytes, static_cast<uint8_t>(true));
+
+    if (receivedBytes != count) {
+        return false;
+    }
+
+    for (std::size_t index = 0; index < count; ++index) {
+
+        if (!Wire.available()) {
+            return false;
+        }
+
+        bytes[index] = static_cast<uint8_t>(Wire.read());
+    }
+
     return true;
 }
+
 }

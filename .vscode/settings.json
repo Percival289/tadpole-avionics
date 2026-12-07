@@ -3,5 +3,6 @@
     "arduino.disableIntelliSenseAutoGen": false,
     "arduino.additionalLibraryFolders": [
         "../LeapfrogHIL/firmware/libraries"
-    ]
+    ],
+    "better-todo-tree.tree.scanMode": "workspace only"
 }

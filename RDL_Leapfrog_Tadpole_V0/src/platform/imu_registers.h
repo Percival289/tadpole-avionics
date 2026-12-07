@@ -1,58 +1,193 @@
 #pragma once
+
 #include "device_bus.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 
 namespace device_bus {
-// USB-independent MPU6050 register model. Initial mounting: sensor axes = body
-// axes. Replace this assumption with the measured board mounting when known.
+
+// Simulated MPU6050 registers used by HIL.
+// The normal sensor driver reads these just as it reads the real chip.
+// Sensor axes currently match vehicle body axes.
 class ImuRegisters {
-public:
-    void sample(const float acceleration[3], const float gyro[3], float temperatureC) {
-        for (int i = 0; i < 3; ++i) { acceleration_[i] = acceleration[i]; gyro_[i] = gyro[i]; }
+
+  public:
+    // Store the latest acceleration, angular velocity and temperature from the sim.
+    void sample(const float acceleration[3], const float angularVelocity[3], float temperatureC) {
+
+        for (int axis = 0; axis < 3; ++axis) {
+            acceleration_[axis] = acceleration[axis];
+            angularVelocity_[axis] = angularVelocity[axis];
+        }
+
         temperatureC_ = temperatureC;
     }
+
+    // Apply the configuration writes used by our MPU6050 driver.
     bool write(uint8_t address, uint8_t reg, uint8_t value) {
-        if (address != 0x68) return false;
-        if (reg == 0x6B) {
-            if (value & 0x80) { power_ = 0x40; accelConfig_ = gyroConfig_ = 0; }
-            else power_ = value;
-        } else if (reg == 0x1B) gyroConfig_ = value;
-        else if (reg == 0x1C) accelConfig_ = value;
-        else return false;
+
+        if (address != deviceAddress) {
+            return false;
+        }
+
+        switch (reg) {
+
+        case powerRegister:
+
+            if (value & resetFlag) {
+
+                powerManagement_ = sleepFlag;
+                accelerometerConfig_ = 0;
+                gyroConfig_ = 0;
+
+            } else {
+
+                powerManagement_ = value;
+            }
+
+            break;
+
+        case gyroConfigRegister:
+
+            gyroConfig_ = value;
+            break;
+
+        case accelerometerConfigRegister:
+
+            accelerometerConfig_ = value;
+            break;
+
+        default:
+
+            return false;
+        }
+
         return true;
     }
+
+    // Return configuration registers or a portion of the measurement bytes.
     bool read(uint8_t address, uint8_t reg, uint8_t* output, std::size_t count) const {
-        if (address != 0x68 || !output || !count || count > 14) return false;
+
+        if (address != deviceAddress || output == nullptr || count == 0 || count > measurementByteCount) {
+            return false;
+        }
+
+        // Configuration and identity registers can be read while the chip sleeps.
         if (count == 1) {
-            if (reg == 0x75) { *output = 0x68; return true; }
-            if (reg == 0x6B) { *output = power_; return true; }
-            if (reg == 0x1B) { *output = gyroConfig_; return true; }
-            if (reg == 0x1C) { *output = accelConfig_; return true; }
+
+            switch (reg) {
+
+            case identityRegister:
+
+                *output = deviceAddress;
+                return true;
+
+            case powerRegister:
+
+                *output = powerManagement_;
+                return true;
+
+            case gyroConfigRegister:
+
+                *output = gyroConfig_;
+                return true;
+
+            case accelerometerConfigRegister:
+
+                *output = accelerometerConfig_;
+                return true;
+
+            default:
+
+                break;
+            }
         }
-        if ((power_ & 0x40) || reg < 0x3B || static_cast<unsigned>(reg) + count > 0x49) return false;
-        const double accelScale = 16384.0 / (1u << ((accelConfig_ >> 3) & 3));
+
+        const bool sleeping = (powerManagement_ & sleepFlag) != 0;
+        const bool outsideMeasurementRegisters =
+            reg < firstMeasurementRegister || static_cast<unsigned>(reg) + count > afterLastMeasurementRegister;
+
+        if (sleeping || outsideMeasurementRegisters) {
+            return false;
+        }
+
+        // The range bits select how many raw counts represent each unit.
+        const unsigned accelerationRange = (accelerometerConfig_ >> 3) & 3;
+        const double accelerationScale = 16384.0 / (1u << accelerationRange);
+
+        const unsigned gyroRange = (gyroConfig_ >> 3) & 3;
         const double gyroScales[]{131, 65.5, 32.8, 16.4};
-        const double gyroScale = gyroScales[(gyroConfig_ >> 3) & 3];
-        uint8_t registers[14]{};
-        for (int i = 0; i < 3; ++i) {
-            put(registers + i * 2, acceleration_[i] / 9.80665 * accelScale);
-            put(registers + 8 + i * 2, gyro_[i] * 57.29577951308232 * gyroScale);
+        const double gyroScale = gyroScales[gyroRange];
+
+        // Layout: 6 acceleration bytes, 2 temperature bytes, 6 gyro bytes.
+        uint8_t measurementBytes[measurementByteCount]{};
+
+        for (int axis = 0; axis < 3; ++axis) {
+
+            const int accelerationOffset = axis * 2;
+            const int gyroOffset = 8 + axis * 2;
+
+            const double accelerationCounts = acceleration_[axis] / gravityMps2 * accelerationScale;
+            const double gyroCounts = angularVelocity_[axis] * radiansToDegrees * gyroScale;
+
+            writeSignedValue(measurementBytes + accelerationOffset, accelerationCounts);
+            writeSignedValue(measurementBytes + gyroOffset, gyroCounts);
         }
-        put(registers + 6, (temperatureC_ - 36.53) * 340);
-        for (std::size_t i = 0; i < count; ++i) output[i] = registers[reg - 0x3B + i];
+
+        const double temperatureCounts = (temperatureC_ - 36.53) * 340;
+
+        writeSignedValue(measurementBytes + 6, temperatureCounts);
+
+        // Copy only the registers requested by the sensor driver.
+        const unsigned startOffset = reg - firstMeasurementRegister;
+
+        for (std::size_t index = 0; index < count; ++index) {
+            output[index] = measurementBytes[startOffset + index];
+        }
+
         return true;
     }
-private:
-    static void put(uint8_t* bytes, double counts) {
-        const auto value = static_cast<int16_t>(std::lround(std::max(-32768.0, std::min(32767.0, counts))));
+
+  private:
+    static constexpr uint8_t deviceAddress = 0x68;
+
+    static constexpr uint8_t identityRegister = 0x75;
+    static constexpr uint8_t powerRegister = 0x6B;
+    static constexpr uint8_t gyroConfigRegister = 0x1B;
+    static constexpr uint8_t accelerometerConfigRegister = 0x1C;
+
+    static constexpr uint8_t firstMeasurementRegister = 0x3B;
+    static constexpr uint8_t afterLastMeasurementRegister = 0x49;
+    static constexpr std::size_t measurementByteCount = 14;
+
+    static constexpr uint8_t sleepFlag = 0x40;
+    static constexpr uint8_t resetFlag = 0x80;
+
+    static constexpr double gravityMps2 = 9.80665;
+    static constexpr double radiansToDegrees = 57.29577951308232;
+
+    // Limit the value to the sensor's signed range, then store the upper byte first.
+    static void writeSignedValue(uint8_t* bytes, double counts) {
+
+        const double limitedCounts = std::max(-32768.0, std::min(32767.0, counts));
+        const auto value = static_cast<int16_t>(std::lround(limitedCounts));
         const auto bits = static_cast<uint16_t>(value);
+
         bytes[0] = static_cast<uint8_t>(bits >> 8);
         bytes[1] = static_cast<uint8_t>(bits);
     }
-    uint8_t power_ = 0x40, accelConfig_ = 0, gyroConfig_ = 0;
-    float acceleration_[3]{}, gyro_[3]{}, temperatureC_ = 15;
+
+    // Start asleep, matching the chip's power-on state.
+    uint8_t powerManagement_ = sleepFlag;
+    uint8_t accelerometerConfig_ = 0;
+    uint8_t gyroConfig_ = 0;
+
+    float acceleration_[3]{};
+    float angularVelocity_[3]{};
+    float temperatureC_ = 15;
 };
+
 }
