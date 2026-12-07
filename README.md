@@ -37,8 +37,10 @@ capture setup again.
 The commented main .ino owns the first flight sequence: **Booting -> Waiting for
 start -> Engine burn -> Complete**, with a latched **Aborted** path for failures.
 Start Flight Sequence in the simulator sends an input event; the sketch then
-requests 100% of the AviSim 2224.11 N rating for 5000 ms on its own clock and cuts
-thrust. Sensor/communication processing continues. Duplicate starts do not extend
+requests the configured BurnThrottle for BurnDurationMs on its own clock, then
+commands zero throttle. Currently that is 90% for 15000 ms. The engine module
+converts throttle using its 2224.11 N rating for HIL. Sensor/communication
+processing continues. Duplicate starts do not extend
 the timer; completed/aborted runs require a real board reset. The UI reads stage
 telemetry from the board, not a second PC state machine.
 
@@ -53,17 +55,20 @@ estimation, fuel use and later flight stages remain future work.
 
 ### Engine commands and telemetry
 
-The main sketch owns flight stages, burn timing and requested thrust. It calls
-`engine::setThrust(newtons)` in `src/control/engine.*` for engine commands, and
+The main sketch owns flight stages, burn timing and `requestedThrottle`. It calls
+`engine::setThrottle(requestedThrottle)` in `src/control/engine.*` for engine commands, and
 `board::reportFlightStatus(stage, burnElapsedMs)` separately for telemetry.
 The former combined `publishFlightOutputs()` function has been removed.
 
-The engine module currently forwards thrust unchanged through
-`src/platform/engine_output.h`. Its HIL adapter remains beside the existing
+Throttle is a fraction from 0.0 (off) to 1.0 (full rated thrust). The engine
+module limits requests to that range and commands off for non-finite inputs.
+For the current ideal HIL model it calculates throttle times `engine::ratedThrustN`,
+then passes newtons through `src/platform/engine_output.h`. Packet fields and
+telemetry named thrust still represent force in newtons. The HIL adapter remains beside the existing
 USB transport in `board.cpp`, sharing the same timestamps and packet sequence.
 Real engine output remains unimplemented. Future engine regulation belongs in
-the engine module; valve and TVC control can have their own modules. No new
-control law, flight sequence, packet format or hardware output is introduced.
+the engine module; valve and TVC control can have their own modules. Valve
+calibration is deferred. Flight stages, packet format and hardware output are unchanged.
 
 ### VS Code build/upload
 

@@ -2,8 +2,12 @@
 
 namespace engine {
 
-// Apply the thrust requested by the sketch, in newtons.
+// Rated thrust used by the current ideal HIL conversion.
+inline constexpr float ratedThrustN = 2224.11f;
+
+// Request a fraction of rated thrust: 0.0 is off, 1.0 is full throttle.
+// Values outside this range are limited; non-finite requests command off.
 // Flight stages and burn timing remain in the main sketch.
-void setThrust(float newtons);
+void setThrottle(float requestedThrottle);
 
 }

@@ -20,8 +20,7 @@ constexpr uint32_t BurnDurationMs = 15000;
 
 
 // DEV: Temporary hard set throttle values for testing
-constexpr float BurnThrottle = 0.90f; // Thrust percentage to use
-constexpr float RatedEngineThrustN = 2224.11f;
+constexpr float BurnThrottle = 0.90f; // Throttle fraction: 0.0 is off, 1.0 is full.
 
 
 // Set to boot by default
@@ -29,7 +28,7 @@ FlightStage flightStage = FlightStage::Booting;
 
 uint32_t burnStartMs = 0;
 uint32_t burnElapsedMs = 0;
-float requestedThrustN = 0;
+float requestedThrottle = 0;
 
 bool checkSensor(const char* name, bool status, const char* src = "BOOT3");
 
@@ -60,7 +59,7 @@ void enterFlightStage(FlightStage next) {
         // TODO: Open valves and start engine, etc.
 
         char message[96];
-        std::snprintf(message, sizeof(message), "ENGINE BURN - %.0f%% thrust for %.3f seconds",
+        std::snprintf(message, sizeof(message), "ENGINE BURN - %.0f%% throttle for %.3f seconds",
                       static_cast<double>(BurnThrottle * 100.0f), BurnDurationMs / 1000.0);
         logMessage(L_STATE, "FLIGHT", message);
         break;
@@ -83,16 +82,18 @@ void enterFlightStage(FlightStage next) {
 void setup() {
 
     // -----------------------------------------------------
+    //
     // BOOT 1: Initialize board, serial, pins, and memory
+    //
     // -----------------------------------------------------
 
     board::begin();
 
 
     // DEV these need to be changed
-    requestedThrustN = 0;
+    requestedThrottle = 0;
     board::reportFlightStatus(flightStage, burnElapsedMs);
-    engine::setThrust(requestedThrustN);
+    engine::setThrottle(requestedThrottle);
 
 
     Serial.begin(115200); // Begin serial monitor
@@ -117,7 +118,9 @@ void setup() {
 
 
     // ---------------------------------------------
+    //
     // BOOT 2: Initialize fluids and actuators etc.
+    //
     // ---------------------------------------------
 
     // TODO: Valve, TVC, pyro drivers
@@ -126,7 +129,9 @@ void setup() {
 
 
     // ---------------------------------------------
+    //
     // BOOT 3: Sensor init and test
+    //
     // ---------------------------------------------
 
     // Start sensor 
@@ -165,10 +170,12 @@ void setup() {
 
 
     // ------------------------------------------------------------------------------------------
+    //
     // BOOT 4 / PREFLIGHT: Wait for start request from ground station. Make a go/no-go decision.
+    //
     // ------------------------------------------------------------------------------------------
 
-    board::takeStartRequest(); // Discard a request already pending during boot.
+    board::takeStartRequest(); // This consumes one pending request to ignore any requests made during boot.
 
     if (events.abort) {
 
@@ -180,11 +187,12 @@ void setup() {
 
         logMessage(L_STATE, "BOOT4", "SETUP COMPLETE");
         enterFlightStage(FlightStage::WaitingForStart);
+
     }
 
     // Report flight telemetry separately from the engine command.
     board::reportFlightStatus(flightStage, burnElapsedMs);
-    engine::setThrust(requestedThrustN);
+    engine::setThrottle(requestedThrottle);
 }
 
 void loop() {
@@ -200,37 +208,43 @@ void loop() {
         if (!events.abort)
             logMessage(L_ERROR, "IMU1", "Sensor read failed");
         sensors.allOK = false;
-        events.abort = true; // ABORT
+        events.abort = true;
     }
 
-    if (events.abort) {
 
-        requestedThrustN = 0;
+    if (events.abort) { // ABORT
+
+        requestedThrottle = 0;
         enterFlightStage(FlightStage::Aborted);
         board::reportFlightStatus(flightStage, burnElapsedMs);
-        engine::setThrust(requestedThrustN);
+        engine::setThrottle(requestedThrottle);
         return;
     }
 
-    // --------------------
-    // FLIGHT SEQUENCE
-    // --------------------
+    // ================================ FLIGHT SEQUENCE ===================================
 
     switch (flightStage) {
     case FlightStage::WaitingForStart:
 
         // PREFLIGHT: stays here indefinitely until start is confirmed and sensor health is good
-        requestedThrustN = 0;
+        // A "start request" would be a button in the sim or a key/confimed command from ground station to begin flight
+
+        requestedThrottle = 0;
+        
         if (startRequested) {
             burnStartMs = now;
             burnElapsedMs = 0;
 
             // TODO: Eventually remove this and just start PID in burn phase
-            requestedThrustN = RatedEngineThrustN * BurnThrottle;
+            requestedThrottle = BurnThrottle;
             enterFlightStage(FlightStage::EngineBurn);
         }
         break;
-
+    
+    // ----------------
+    //      HOVER
+    // ----------------
+    
     case FlightStage::EngineBurn:
         // POWERED SEGMENT: engine is burning and hover is being held for 15 seconds
 
@@ -242,13 +256,13 @@ void loop() {
             // TODO: how do we end the hover?
             burnElapsedMs = BurnDurationMs;
 
-            requestedThrustN = 0; // TODO: this does not work with liquid engine
+            requestedThrottle = 0; // TODO: Real engine shutdown needs its own sequence.
 
             enterFlightStage(FlightStage::Complete);
 
         } else {
 
-            requestedThrustN = RatedEngineThrustN * BurnThrottle;
+            requestedThrottle = BurnThrottle;
         }
 
         // Additional start requests during the burn are consumed and ignored, they should not restart the original timer
@@ -259,7 +273,7 @@ void loop() {
         // POST-BURN: keep reporting and reading sensors, but remain OFF forever. Flight is complete.
         // TODO: safe all systems
 
-        requestedThrustN = 0;
+        requestedThrottle = 0;
         break;
 
     // TODO: Build an abort function here seperate from boot.
@@ -268,14 +282,14 @@ void loop() {
     case FlightStage::Aborted:
 
         // DEV For now, both boot AND abort just cut the engine
-        requestedThrustN = 0;
+        requestedThrottle = 0;
 
         break;
     }
 
     // Report flight telemetry separately from the engine command.
     board::reportFlightStatus(flightStage, burnElapsedMs);
-    engine::setThrust(requestedThrustN);
+    engine::setThrottle(requestedThrottle);
 }
 
 // Check sensor health and log a message.

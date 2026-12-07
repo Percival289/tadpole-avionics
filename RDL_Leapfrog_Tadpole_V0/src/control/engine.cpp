@@ -1,13 +1,24 @@
 #include "engine.h"
 #include "../platform/engine_output.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace engine {
 
-void setThrust(float newtons) {
+void setThrottle(float requestedThrottle) {
 
-    // Keep engine-specific control here as it is added. Valve and TVC modules
-    // can remain separate; this module does not own flight stages or telemetry.
-    engine_output::writeThrust(newtons);
+    if (!std::isfinite(requestedThrottle)) {
+        requestedThrottle = 0;
+    }
+
+    requestedThrottle = std::clamp(requestedThrottle, 0.0f, 1.0f);
+
+    // The current HIL model accepts ideal thrust in newtons. Valve calibration
+    // and real engine control belong here when they are implemented later.
+    const float thrustNewtons = requestedThrottle * ratedThrustN;
+
+    engine_output::writeThrust(thrustNewtons);
 }
 
 }
