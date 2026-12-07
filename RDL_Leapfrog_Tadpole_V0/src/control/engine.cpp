@@ -16,7 +16,7 @@ void setThrottle(float requestedThrottle) {
 
     // The current HIL model accepts ideal thrust in newtons. Valve calibration
     // and real engine control belong here when they are implemented later.
-    const float thrustNewtons = requestedThrottle * ratedThrustN;
+    const float thrustNewtons = requestedThrottle * RATED_THRUST_N;
 
     engine_output::writeThrust(thrustNewtons);
 }

@@ -17,5 +17,5 @@ class MPU6050 {
     bool readGyro(ImuData& data);
 
   private:
-    uint8_t addr_;
+    uint8_t m_addr;
 };

@@ -2,7 +2,7 @@
 
 #include <Arduino.h>
 
-enum alertLevel {
+enum AlertLevel {
     L_DEBUG, // grey
     L_INFO,  // white
     L_PASS,  // green
@@ -26,10 +26,15 @@ struct ImuData {
 
 // Application stages. Only the main sketch chooses when these change.
 // Numeric values are also reported as telemetry; keep the paired wire mapping.
-enum class FlightStage : uint32_t { Booting = 0, WaitingForStart = 1, EngineBurn = 2, Complete = 3, Aborted = 4 };
+enum class FlightStage : uint32_t { 
+    Booting = 0, 
+    WaitingForStart = 1, 
+    InFlight = 2, 
+    Complete = 3, 
+    Aborted = 4 };
 
 struct Sensors {
-    bool allOK = false;
+    bool allOk = false;
     bool statusAccel = false;
     bool statusGyro = false;
 };
@@ -38,7 +43,7 @@ struct Settings {
     bool HIL_mode = true; // Change to false, rebuild and upload for real I2C sensors.
     bool testMode = false;
     bool showTimestamps = false;
-    alertLevel minLevel = L_DEBUG; // all messages show
+    AlertLevel minLevel = L_DEBUG; // all messages show
     bool useSerialColors = true;
 };
 

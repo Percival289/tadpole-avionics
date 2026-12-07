@@ -2,7 +2,7 @@
 #include "state.h"
 
 // Display messages on serial monitor, eventually log to file
-void logMessage(alertLevel lvl, const char* src, const char* msg) {
+void logMessage(AlertLevel lvl, const char* src, const char* msg) {
 
     // TODO: should not just return, eventually should skip to log to disk and then skip the serial
     //if (!settings.testMode) return;

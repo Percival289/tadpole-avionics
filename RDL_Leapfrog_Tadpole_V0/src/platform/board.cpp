@@ -16,13 +16,13 @@
 namespace {
 
 // HIL connection settings.
-constexpr uint32_t sensorTimeoutMs = 100;
-constexpr uint32_t bootWaitTimeoutMs = 60000;
-constexpr uint32_t heartbeatIntervalMs = 250;
-constexpr uint32_t statusIntervalMs = 100;
-constexpr int maxReceiveBytes = 1024;
+constexpr uint32_t SENSOR_TIMEOUT_MS = 100;
+constexpr uint32_t BOOT_WAIT_TIMEOUT_MS = 60000;
+constexpr uint32_t HEARTBEAT_INTERVAL_MS = 250;
+constexpr uint32_t STATUS_INTERVAL_MS = 100;
+constexpr int MAX_RECEIVE_BYTES = 1024;
 
-constexpr std::size_t maxRegisterReadBytes = 14;
+constexpr std::size_t MAX_REGISTER_READ_BYTES = 14;
 
 // Sensor model used only by the HIL backend.
 device_bus::ImuRegisters imu;
@@ -55,7 +55,7 @@ bool haveFreshSample() {
 
     const uint32_t sampleAgeMs = millis() - lastSampleReceivedMs;
 
-    return sampleAgeMs <= sensorTimeoutMs;
+    return sampleAgeMs <= SENSOR_TIMEOUT_MS;
 }
 
 #if defined(USB_DUAL_SERIAL) || defined(USB_TRIPLE_SERIAL)
@@ -160,7 +160,7 @@ void handleSensorData() {
 // Process a limited amount of incoming data, then send any status packets due.
 void transportPoll() {
 
-    for (int bytesRead = 0; bytesRead < maxReceiveBytes && SerialUSB1.available(); ++bytesRead) {
+    for (int bytesRead = 0; bytesRead < MAX_RECEIVE_BYTES && SerialUSB1.available(); ++bytesRead) {
 
         const uint8_t byte = static_cast<uint8_t>(SerialUSB1.read());
         const bool packetComplete = parser.Feed(byte);
@@ -181,7 +181,7 @@ void transportPoll() {
     const uint32_t now = millis();
 
     // Heartbeat tells the simulator that this firmware is communicating.
-    if (now - lastHeartbeatMs >= heartbeatIntervalMs) {
+    if (now - lastHeartbeatMs >= HEARTBEAT_INTERVAL_MS) {
 
         hil::HeartbeatPayload heartbeat{};
         heartbeat.firmwareVersion = hil::FirmwareVersion;
@@ -198,7 +198,7 @@ void transportPoll() {
     }
 
     // Board status contains boot progress, flight stage and sensor diagnostics.
-    if (now - lastStatusMs >= statusIntervalMs) {
+    if (now - lastStatusMs >= STATUS_INTERVAL_MS) {
 
         const auto frame = hil::Encode(hil::PacketType::BoardStatus, status, transmitSequence, lastSensorTimestampUs);
 
@@ -242,7 +242,7 @@ void begin() {
     // The Teensy core has already initialized USB before Arduino calls setup().
     const uint32_t waitStartedMs = millis();
 
-    while (static_cast<uint32_t>(millis() - waitStartedMs) < bootWaitTimeoutMs) {
+    while (static_cast<uint32_t>(millis() - waitStartedMs) < BOOT_WAIT_TIMEOUT_MS) {
 
         transportPoll();
 
@@ -388,7 +388,7 @@ bool writeRegister(uint8_t address, uint8_t reg, uint8_t value) {
 
 bool readRegisters(uint8_t address, uint8_t reg, uint8_t* bytes, std::size_t count) {
 
-    if (bytes == nullptr || count == 0 || count > maxRegisterReadBytes) {
+    if (bytes == nullptr || count == 0 || count > MAX_REGISTER_READ_BYTES) {
         return false;
     }
 
@@ -402,7 +402,7 @@ bool readRegisters(uint8_t address, uint8_t reg, uint8_t* bytes, std::size_t cou
         }
 
         // A complete IMU burst contains acceleration, temperature and gyro data.
-        if (reg == 0x3B && count == maxRegisterReadBytes) {
+        if (reg == 0x3B && count == MAX_REGISTER_READ_BYTES) {
 
             ++status.imuReads;
 

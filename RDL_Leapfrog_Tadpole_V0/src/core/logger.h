@@ -16,6 +16,6 @@ inline constexpr const char* ANSI_COLORS[] = {
 
 inline constexpr const char* ANSI_RESET = "\033[0m";
 
-void logMessage(alertLevel level, const char* src, const char* msg);
+void logMessage(AlertLevel level, const char* src, const char* msg);
 
 void showBootText(const float codeVersion);

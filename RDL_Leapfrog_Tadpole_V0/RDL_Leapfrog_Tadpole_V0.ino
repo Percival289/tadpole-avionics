@@ -8,7 +8,7 @@
 #include "src/platform/board.h"
 #include <cstdio>
 
-const float codeVersion = 0.3f; // For verification when doing sensitive changes
+const float CODE_VERSION = 0.3f; // For verification when doing sensitive changes
 
 MPU6050 imu1(0x68);
 ImuData primaryImu{};
@@ -16,11 +16,11 @@ ImuData primaryImu{};
 
 
 // DEV: 15s burn duration hard-coded for now
-constexpr uint32_t BurnDurationMs = 15000;
+constexpr uint32_t BURN_DURATION_MS = 15000;
 
 
 // DEV: Temporary hard set throttle values for testing
-constexpr float BurnThrottle = 0.90f; // Throttle fraction: 0.0 is off, 1.0 is full.
+constexpr float BURN_THROTTLE = 0.90f; // Throttle fraction: 0.0 is off, 1.0 is full.
 
 
 // Set to boot by default
@@ -32,7 +32,10 @@ float requestedThrottle = 0;
 
 bool checkSensor(const char* name, bool status, const char* src = "BOOT3");
 
-// Logic for when flight stages switch. Runs once on stage switch and then in the loop() function the rest loops every tick.
+
+// Logic for when flight stages switch. Runs once on stage switch and then 
+// in the loop() function the rest loops every tick.
+
 // PID and continuous logic should NOT be here. This is for things like opening valves and firing the igniter.
 void enterFlightStage(FlightStage next) {
 
@@ -53,14 +56,14 @@ void enterFlightStage(FlightStage next) {
         logMessage(L_STATE, "FLIGHT", "READY FOR FLIGHT!!!");
         break;
 
-    case FlightStage::EngineBurn: {
+    case FlightStage::InFlight: {
         // Entering flight stage.
 
         // TODO: Open valves and start engine, etc.
 
         char message[96];
         std::snprintf(message, sizeof(message), "ENGINE BURN - %.0f%% throttle for %.3f seconds",
-                      static_cast<double>(BurnThrottle * 100.0f), BurnDurationMs / 1000.0);
+                      static_cast<double>(BURN_THROTTLE * 100.0f), BURN_DURATION_MS / 1000.0);
         logMessage(L_STATE, "FLIGHT", message);
         break;
     }
@@ -106,7 +109,7 @@ void setup() {
     delay(10);
     
     // Show TADPOLE boot text in console with version
-    showBootText(codeVersion);
+    showBootText(CODE_VERSION);
 
 
 
@@ -144,22 +147,22 @@ void setup() {
     sensors.statusGyro = sensors.statusAccel;
 
     // Verify all sensor checks returned true (pass)
-    sensors.allOK = sensors.statusAccel && sensors.statusGyro;
+    sensors.allOk = sensors.statusAccel && sensors.statusGyro;
 
-    logMessage(sensors.allOK ? L_INFO : L_ERROR, "BOOT3",
-               sensors.allOK ? "Sensors initialized" : "One or more sensors FAILED, see above");
+    logMessage(sensors.allOk ? L_INFO : L_ERROR, "BOOT3",
+               sensors.allOk ? "Sensors initialized" : "One or more sensors FAILED, see above");
 
 
     logMessage(L_INFO, "BOOT3", "Sampling sensors...");
 
 
     // TODO: Check that all sensors read properly
-    sensors.allOK = sensors.allOK && imu1.read(primaryImu);
+    sensors.allOk = sensors.allOk && imu1.read(primaryImu);
 
 
     // ABORT if any sensors fail. In the flight loop there will be some non-required sensors where flight can continue
-    logMessage(sensors.allOK ? L_PASS : L_FAIL, "BOOT3", sensors.allOK ? "OK" : "FAILED");
-    if (!sensors.allOK)
+    logMessage(sensors.allOk ? L_PASS : L_FAIL, "BOOT3", sensors.allOk ? "OK" : "FAILED");
+    if (!sensors.allOk)
         events.abort = true;
 
 
@@ -207,7 +210,7 @@ void loop() {
 
         if (!events.abort)
             logMessage(L_ERROR, "IMU1", "Sensor read failed");
-        sensors.allOK = false;
+        sensors.allOk = false;
         events.abort = true;
     }
 
@@ -227,7 +230,8 @@ void loop() {
     case FlightStage::WaitingForStart:
 
         // PREFLIGHT: stays here indefinitely until start is confirmed and sensor health is good
-        // A "start request" would be a button in the sim or a key/confimed command from ground station to begin flight
+        // A "start request" would be a button in the sim or 
+        // a key/confimed command from ground station to begin flight
 
         requestedThrottle = 0;
         
@@ -236,8 +240,8 @@ void loop() {
             burnElapsedMs = 0;
 
             // TODO: Eventually remove this and just start PID in burn phase
-            requestedThrottle = BurnThrottle;
-            enterFlightStage(FlightStage::EngineBurn);
+            requestedThrottle = BURN_THROTTLE;
+            enterFlightStage(FlightStage::InFlight);
         }
         break;
     
@@ -245,16 +249,16 @@ void loop() {
     //      HOVER
     // ----------------
     
-    case FlightStage::EngineBurn:
+    case FlightStage::InFlight:
         // POWERED SEGMENT: engine is burning and hover is being held for 15 seconds
 
         burnElapsedMs = static_cast<uint32_t>(now - burnStartMs);
 
-        if (burnElapsedMs >= BurnDurationMs) {
+        if (burnElapsedMs >= BURN_DURATION_MS) {
 
             // Move to landing/complete stage
             // TODO: how do we end the hover?
-            burnElapsedMs = BurnDurationMs;
+            burnElapsedMs = BURN_DURATION_MS;
 
             requestedThrottle = 0; // TODO: Real engine shutdown needs its own sequence.
 
@@ -262,10 +266,11 @@ void loop() {
 
         } else {
 
-            requestedThrottle = BurnThrottle;
+            requestedThrottle = BURN_THROTTLE;
         }
 
-        // Additional start requests during the burn are consumed and ignored, they should not restart the original timer
+        // Additional start requests during the burn are consumed and ignored,
+        // they should not restart the original timer
         break;
 
     case FlightStage::Complete:

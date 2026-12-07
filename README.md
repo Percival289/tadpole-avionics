@@ -37,7 +37,7 @@ capture setup again.
 The commented main .ino owns the first flight sequence: **Booting -> Waiting for
 start -> Engine burn -> Complete**, with a latched **Aborted** path for failures.
 Start Flight Sequence in the simulator sends an input event; the sketch then
-requests the configured BurnThrottle for BurnDurationMs on its own clock, then
+requests the configured BURN_THROTTLE for BURN_DURATION_MS on its own clock, then
 commands zero throttle. Currently that is 90% for 15000 ms. The engine module
 converts throttle using its 2224.11 N rating for HIL. Sensor/communication
 processing continues. Duplicate starts do not extend
@@ -62,7 +62,7 @@ The former combined `publishFlightOutputs()` function has been removed.
 
 Throttle is a fraction from 0.0 (off) to 1.0 (full rated thrust). The engine
 module limits requests to that range and commands off for non-finite inputs.
-For the current ideal HIL model it calculates throttle times `engine::ratedThrustN`,
+For the current ideal HIL model it calculates throttle times `engine::RATED_THRUST_N`,
 then passes newtons through `src/platform/engine_output.h`. Packet fields and
 telemetry named thrust still represent force in newtons. The HIL adapter remains beside the existing
 USB transport in `board.cpp`, sharing the same timestamps and packet sequence.
