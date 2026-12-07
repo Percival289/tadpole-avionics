@@ -2,9 +2,8 @@
 
 #include "../../core/types.h"
 
-class MPU6050
-{
-public:
+class MPU6050 {
+  public:
     explicit MPU6050(uint8_t addr);
 
     // Init sensor and return status bool
@@ -17,6 +16,6 @@ public:
     bool readAccel(ImuData& data);
     bool readGyro(ImuData& data);
 
-private:
-    uint8_t addr_;
+  private:
+    uint8_t m_addr;
 };

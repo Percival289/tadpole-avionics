@@ -1,293 +1,327 @@
-// GLOBAL VARIABLES
-// Ricky is able to commit
-const float codeVersion = 0.1; // BUG: FreeRTOS is NOT happy about something...
-
-/*
-Current state of this code:
-
-Built the start of a log system and some basic sensor logic and confirmation. Start of an events system
-Nothing in here is flight-worthy or reviewed but it's all not awful, lots of fixes to be done.
-
-
-*/
-
+// Tadpole application entry point.
+// setup() owns boot; loop() owns input handling, flight stages and engine timing.
+// Device/board interfaces keep hardware and HIL transport out of this file.
 #include "src/core/state.h"
 #include "src/core/logger.h"
+#include "src/control/engine.h"
 #include "src/devices/imu/lf_mpu6050.h"
+#include "src/platform/board.h"
+#include <cstdio>
 
-// Create a new IMU instance at the I2C address of imu1
+const float CODE_VERSION = 0.3f; // For verification when doing sensitive changes
+
 MPU6050 imu1(0x68);
+ImuData primaryImu{};
 
-ImuData primaryImu;
+
+
+// DEV: 15s burn duration hard-coded for now
+constexpr uint32_t BURN_DURATION_MS = 15000;
+
+
+// DEV: Temporary hard set throttle values for testing
+constexpr float BURN_THROTTLE = 0.90f; // Throttle fraction: 0.0 is off, 1.0 is full.
+
+
+// Set to boot by default
+FlightStage flightStage = FlightStage::Booting;
+
+uint32_t burnStartMs = 0;
+uint32_t burnElapsedMs = 0;
+float requestedThrottle = 0;
+
+bool checkSensor(const char* name, bool status, const char* src = "BOOT3");
+
+
+// Logic for when flight stages switch. Runs once on stage switch and then 
+// in the loop() function the rest loops every tick.
+
+// PID and continuous logic should NOT be here. This is for things like opening valves and firing the igniter.
+void enterFlightStage(FlightStage next) {
+
+    // Return if we try to switch to the current stage, this is what makes it run only once.
+    if (next == flightStage)
+        return;
+    flightStage = next;
+    events.preFlight = next == FlightStage::Booting || next == FlightStage::WaitingForStart;
+    events.ready = next == FlightStage::WaitingForStart;
+
+    switch (next) {
+
+    case FlightStage::Booting:
+
+        logMessage(L_STATE, "BOOT", "BOOTING");
+        break;
+
+    case FlightStage::WaitingForStart:
+
+        logMessage(L_STATE, "PREFLIGHT", "READY FOR FLIGHT!!!");
+        break;
+
+    case FlightStage::InFlight: {
+        // Entering flight stage.
+
+        // TODO: Open valves and start engine, etc.
+
+        logMessage(L_STATE, "FLIGHT", "ENGINE IGNITION");
+        break;
+
+    }
+
+    case FlightStage::Complete:
+
+        // TODO: Shutdown procedure goes here. Close valves etc.
+
+        logMessage(L_STATE, "COMPLETE", "All systems safed");
+        break;
+
+    case FlightStage::Aborted:
+
+        logMessage(L_FATAL, "ABORT", "FLIGHT ABORTED - engine OFF");
+        break;
+
+    }
+}
+
+// All abort conditions set events.abort. This is the one place that applies it.
+// Called during boot and every loop so the engine stays commanded off.
+[[nodiscard]] bool handleAbort() {
+
+    if (!events.abort) {
+        return false;
+    }
+
+    // Cut throttle
+    // TODO: Close
+    requestedThrottle = 0;
+    enterFlightStage(FlightStage::Aborted); // Entry actions and message run once.
+
+    board::reportFlightStatus(flightStage, burnElapsedMs);
+    engine::setThrottle(requestedThrottle);
+
+    return true;
+}
 
 void setup() {
 
-  // Start serial communications
-  Serial.begin(115200);
+    // -----------------------------------------------------
+    //
+    // BOOT 1: Initialize board, serial, pins, and memory
+    //
+    // -----------------------------------------------------
 
-  timestamps.bootTime = millis();
+    board::begin();
 
 
-  // ====================
-  //   BENCH TEST MODE
-  // ====================
+    // DEV these need to be changed
+    requestedThrottle = 0;
+    board::reportFlightStatus(flightStage, burnElapsedMs);
+    engine::setThrottle(requestedThrottle);
 
 
-  // ???
-  // Keep from floating active low
-  pinMode(pins.testRead, INPUT_PULLUP);
-  delay(10);
+    Serial.begin(115200); // Begin serial monitor
+    timestamps.bootTime = millis(); // Start of boot time
 
-  // Check if test mode button is being held on startup (or if testMode is enabled in settings)
-  if(digitalRead(pins.testRead) == LOW || settings.testMode){
 
-    while (!Serial && millis() < 1000) {}  // give the monitor time to connect
+    // TODO: Serial display init, will change to transmit over radio link
+    // What can be moved to board::begin()? preferably pin setups
+    pinMode(pins.testRead, INPUT_PULLUP);
+    delay(10);
+    
+    // Show TADPOLE boot text in console with version
+    showBootText(CODE_VERSION);
 
-    // We are in test mode
-    settings.testMode = true;
 
-    Serial.println(F("\n\n"));
-    Serial.println(F("========================================"));
-    Serial.println(F("|  ___ ____ ___  ___  ____ _    ____   |"));
-    Serial.println(F("|   |  |__| |  \\ |__] |  | |    |___   |"));
-    Serial.println(F("|   |  |  | |__/ |    |__| |___ |___   |"));
-    Serial.println(F("|             Version 0.0              |"));
-    Serial.println(F("========================================"));
 
-    const char* color  = settings.useSerialColors ? ANSI_COLORS[L_WARN] : "";
-    const char* reset = settings.useSerialColors ? ANSI_RESET : "";
+    // TODO: These are placeholders for EEPROM boot
+    logMessage(L_INFO, "BOOT1", "Checking for hot restart conditions");
+    logMessage(L_WARN, "BOOT1", "SD card not available");
+    logMessage(L_INFO, "BOOT1", "Reading EEPROM...");
+    logMessage(L_WARN, "BOOT1", "EEPROM not available");
 
-    Serial.printf("%s\n      *** DEVELOPMENT SOFTWARE ***\n", color);
-    Serial.println("          NOT FLIGHT-QUALIFIED");
-    Serial.printf("          BENCH TEST USE ONLY%s\n", reset);
 
-    // Define debug color
-    color = settings.useSerialColors ? ANSI_COLORS[L_DEBUG] : "";
+    // ---------------------------------------------
+    //
+    // BOOT 2: Initialize fluids and actuators etc.
+    //
+    // ---------------------------------------------
 
-    Serial.printf("\n%s------------------------------------------\n", color);
-    Serial.println("        Bench-Test Mode");
-    Serial.println("        All flight functions disabled");
-    Serial.printf("------------------------------------------%s\n", reset);
+    // TODO: Valve, TVC, pyro drivers
 
-    // beep or something to signal test mode
 
-  }
 
 
+    // ---------------------------------------------
+    //
+    // BOOT 3: Sensor init and test
+    //
+    // ---------------------------------------------
 
-  // Check for in-flight recovery (are we already flying and restart)
-  logMessage(L_INFO, "BOOT", "Checking for hot restart conditions");
+    // Start sensor 
+    logMessage(L_INFO, "BOOT3", "Initializing sensors...");
 
+    // ACCELEROMETER 1 CHECK
+    sensors.statusAccel = checkSensor("IMU1", imu1.begin());
 
-  // TODO: Initialize SD card storage
-  logMessage(L_WARN, "BOOT", "SD card not available");
+    // TODO: GYRO 1 CHECK
+    sensors.statusGyro = sensors.statusAccel;
 
+    // Verify all sensor checks returned true (pass)
+    sensors.allOk = sensors.statusAccel && sensors.statusGyro;
 
-  
-  // TODO: Load settings from SD into EEPROM if available
+    logMessage(sensors.allOk ? L_INFO : L_ERROR, "BOOT3",
+               sensors.allOk ? "Sensors initialized" : "One or more sensors FAILED, see above");
 
 
-  // Read pin assignments from EEPROM
-  logMessage(L_INFO, "BOOT", "Reading EEPROM...");
-  // TODO: read read read
+    logMessage(L_INFO, "BOOT3", "Sampling sensors...");
 
-  // check for uninitialized EEPROM
-  // check a value of the EEPROM and see if it's 255 or sumthin
-  logMessage(L_WARN, "BOOT", "EEPROM not available");
 
+    // TODO: Check that all sensors read properly
+    sensors.allOk = sensors.allOk && imu1.read(primaryImu);
 
 
-  // Configure pinModes
-  pinMode(2, OUTPUT);
-  pinMode(3, OUTPUT);
-  
-  // chip-select pins high
-  // firing pins LOW for safety
-  // Set all pyros and systems to initial state (pyros low, valves sealed)
+    // Check if any sensors fail. In the flight loop there will be some non-required sensors where flight can continue
+    logMessage(sensors.allOk ? L_PASS : L_FAIL, "BOOT3", sensors.allOk ? "OK" : "FAILED");
+    if (!sensors.allOk)
+        events.abort = true; // ABORT
 
-  // Init GPS eventually
 
 
+    // DEV Log and display boot time. Used for debugging
+    timestamps.setupCompleteTime = millis();
+    timestamps.setupDuration = timestamps.setupCompleteTime - timestamps.bootTime;
 
 
+    // ------------------------------------------------------------------------------------------
+    //
+    // BOOT 4 / PREFLIGHT: Wait for start request from ground station. Make a go/no-go decision.
+    //
+    // ------------------------------------------------------------------------------------------
 
-  // ====================
-  //    SENSORS INIT
-  // ====================
+    board::takeStartRequest(); // This consumes one pending request to ignore any requests made during boot.
 
-  // Reset status
-  sensors.allOK = true;
+    // Preserve a ground-station abort received while setup was running.
+    if (board::takeAbortRequest()) {
+        events.abort = true; // ABORT
+    }
 
-  // Initialize sensors
-  logMessage(L_INFO, "SENSORS", "Initializing sensors...");
 
+    // GO/NO-GO: check for abort condition
+    if (handleAbort()) {
+        return;
+    }
 
-  // Start IMU1 and check status
-  sensors.statusAccel = checkSensor("IMU1", imu1.begin());
-  sensors.allOK &= sensors.statusAccel;
+    logMessage(L_STATE, "BOOT4", "SETUP COMPLETE");
+    enterFlightStage(FlightStage::WaitingForStart);
 
-  // Start other sensors
-
-
-
-  // TODO: line too long
-
-  // Summary of sensors on new line
-  logMessage(sensors.allOK ? L_INFO : L_ERROR, "SENSORS", sensors.allOK ? "Sensors initialized" : "One or more sensors FAILED, see above");
-
-
-  // ABORT if sensors not OK
-  if (!sensors.allOK) events.abort = true;
-
-
-
-  // Init radio and telemetry
-
-  // Save new settings to EEPROM
-
-  // Configure pyros
-
-  // Config radio frequency
-
-  // Initialize TVC servos
-
-  // Run TVC servo test
-
-  // Calibration if needed
-
-
-  // Read last orientation values from EEPROM
-  // settings.testMode: display orientation values
-
-
-  // settings.testMode: override radio power and other values to low power
-
-
-  // Start tracking and recording
-  // open new file on SD card
-
-
-
-
-
-
-  // ====================
-  //   SENSORS SAMPLING
-  // ====================
-
-  // Start sensor sampling
-  logMessage(L_INFO, "SENSORS", "Sampling sensors...");
-
-  // sample for x amount of seconds and determine offset and initial values
-  // TODO: per-sensor alerts if failed and &= into sensors.allOK
-
-
-  // Verify status of all sensors again
-  // REVIEW why did I do this twice
-  logMessage(sensors.allOK ? L_PASS : L_FAIL, "SENSORS", sensors.allOK ? "OK" : "FAILED");
-
-
-  
-
-  // Read battery voltage + signal 
-
-
-  // TANK PRESSURE???
-
-  
-
-  // ========================
-  //   END OF BOOT SEQUENCE
-  // ========================
-
-  
-
-  if(events.abort){
-    logMessage(L_FATAL, "BOOT", "FLIGHT ABORTED"); 
-  } else {
-    logMessage(L_STATE, "BOOT", "SETUP COMPLETE");
-  };
-
-  timestamps.setupCompleteTime = millis();
-  // show how long boot took
-
-
-
-  // Start countdown (or do we want to put this in loop so it's another condition?)
+    // Report flight telemetry separately from the engine command.
+    board::reportFlightStatus(flightStage, burnElapsedMs);
+    engine::setThrottle(requestedThrottle);
 }
 
 void loop() {
 
-  
-  // Update clock
+    // Read events from board and check for start
+    board::poll();
 
+    // External abort requests use the same latched abort path as sensor faults.
+    if (board::takeAbortRequest()) {
+        events.abort = true; // ABORT
+    }
 
-  // Read sensor data
-  imu1.read(primaryImu);
+    const bool startRequested = board::takeStartRequest();
+    const uint32_t now = millis();
 
-  char msg[256];
+    // Check sensor health every cycle
+    if (!imu1.read(primaryImu)) {
 
-  snprintf(
-      msg,
-      sizeof(msg),
-      "AX:%12.3f AY:%12.3f AZ:%12.3f | GX:%12.3f GY:%12.3f GZ:%12.3f",
-      primaryImu.ax, primaryImu.ay, primaryImu.az,
-      primaryImu.gx, primaryImu.gy, primaryImu.gz
-  );
+        if (!events.abort)
+            logMessage(L_ERROR, "IMU1", "Sensor read failed");
+        sensors.allOk = false;
+        events.abort = true;
+    }
 
-  //logMessage(L_DEBUG, "IMU1", msg);
+    // Abort takes priority over start and prevents the normal sequence from running
+    if (handleAbort()) { return; }
 
+    // ================================ FLIGHT SEQUENCE ===================================
 
-  // Process sensor data
-  // calc vehicle state
+    switch (flightStage) {
+    case FlightStage::WaitingForStart:
 
+        // PREFLIGHT: stays here indefinitely until start is confirmed and sensor health is good
+        // A "start request" would be a button in the sim or 
+        // a key/confimed command from ground station to begin flight
 
-  // Look for shutdown or other commands
+        requestedThrottle = 0;
+        
+        if (startRequested) {
+            burnStartMs = now;
+            burnElapsedMs = 0;
 
+            // TODO: Eventually remove this and just start PID in burn phase
+            requestedThrottle = BURN_THROTTLE;
+            enterFlightStage(FlightStage::InFlight);
+        }
+        break;
+    
+    // ----------------
+    //      HOVER
+    // ----------------
+    
+    case FlightStage::InFlight:
+        // POWERED SEGMENT: engine is burning and hover is being held for 15 seconds
 
-  // Detect craft states (liftoff etc)
-  // !events.liftoff && accel.z > gTrigger && !events.touchdown && !events.timeOut
+        burnElapsedMs = static_cast<uint32_t>(now - burnStartMs);
 
+        if (burnElapsedMs >= BURN_DURATION_MS) {
 
-  // Trigger events
+            // Move to landing/complete stage
+            // TODO: how do we end the hover?
+            burnElapsedMs = BURN_DURATION_MS;
 
+            requestedThrottle = 0; // TODO: Real engine shutdown needs its own sequence.
 
-  // Valve adjustments
+            enterFlightStage(FlightStage::Complete);
 
+        } else {
 
-  // Update controls + TVC
+            requestedThrottle = BURN_THROTTLE;
+        }
 
+        // Additional start requests during the burn are consumed and ignored,
+        // they should not restart the original timer
+        break;
 
-  // Check system health + battery
+    case FlightStage::Complete:
 
+        // POST-BURN: keep reporting and reading sensors, but remain OFF forever. Flight is complete.
+        // TODO: safe all systems
 
-  // Send watchdog signal to secondary controller
+        requestedThrottle = 0;
+        break;
 
+    case FlightStage::Booting:
 
-  // Check for timeouts
+        // Keep the engine off before a flight starts.
+        requestedThrottle = 0;
 
+        break;
 
-  // Update telemetry
+    case FlightStage::Aborted:
 
+        // handleAbort() processes this stage before the switch.
+        break;
+    }
 
-  // Write data to onboard SD card
-
-
-  // Process radio or serial input
-
-
-  // Check for landing or end mission conditions
+    // Report flight telemetry separately from the engine command.
+    board::reportFlightStatus(flightStage, burnElapsedMs);
+    engine::setThrottle(requestedThrottle);
 }
 
-
-// Display log messages for each sensor.
-// REVIEW: not sure if I like the status value being passed through yet another thing.
-// tbf this will be logging to a file too. not just serial
-bool checkSensor(const char* name, bool status) {
-
-  // Log the sensor status
-  logMessage(L_INFO, "SENSORS", name);
-  logMessage(status ? L_PASS : L_FAIL, "SENSORS", status ? "OK" : "FAILED");
-  return status;
-
+// Check sensor health and log a message.
+bool checkSensor(const char* name, bool status, const char* src) {
+    logMessage(L_INFO, src, name);
+    logMessage(status ? L_PASS : L_FAIL, src, status ? "OK" : "FAILED");
+    return status;
 }

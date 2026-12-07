@@ -1,9 +1,7 @@
 #pragma once
 #include "types.h"
 
-inline constexpr const char* LEVEL_NAMES[] = {
-    "DEBUG", "INFO ", "PASS ", "WARN ", "FAIL ", "ERROR", "FATAL", "STATE"
-};
+inline constexpr const char* LEVEL_NAMES[] = {"DEBUG", "INFO ", "PASS ", "WARN ", "FAIL ", "ERROR", "FATAL", "STATE"};
 
 inline constexpr const char* ANSI_COLORS[] = {
     "\033[90m",    // DEBUG - grey
@@ -18,4 +16,6 @@ inline constexpr const char* ANSI_COLORS[] = {
 
 inline constexpr const char* ANSI_RESET = "\033[0m";
 
-void logMessage(alertLevel level, const char* src, const char* msg);
+void logMessage(AlertLevel level, const char* src, const char* msg);
+
+void showBootText(const float codeVersion);
