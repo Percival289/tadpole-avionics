@@ -62,6 +62,11 @@ preserved, and abort wins over a start request in the same loop. HIL carries
 this input from the simulator's ABORT button; a real radio input remains future
 work. The transport does not choose flight stages or change throttle itself.
 
+All abort conditions only set the flag. The sketch's `handleAbort()` function,
+called during setup and every loop, owns the transition, zero-throttle command
+and status report. Stage entry logs one `FLIGHT ABORTED - engine OFF` message;
+later iterations keep refreshing the off command without repeating the message.
+
 The main sketch owns flight stages, burn timing and `requestedThrottle`. It calls
 `engine::setThrottle(requestedThrottle)` in `src/control/engine.*` for engine commands, and
 `board::reportFlightStatus(stage, burnElapsedMs)` separately for telemetry.

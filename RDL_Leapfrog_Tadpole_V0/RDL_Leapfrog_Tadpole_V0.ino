@@ -77,14 +77,27 @@ void enterFlightStage(FlightStage next) {
 
     case FlightStage::Aborted:
 
-        events.abort = true; // Double check that this is set
-        requestedThrottle = 0;
-        logMessage(L_FATAL, "ABORT", "engine OFF");
-
-
+        logMessage(L_FATAL, "ABORT", "FLIGHT ABORTED - engine OFF");
         break;
 
     }
+}
+
+// All abort conditions set events.abort. This is the one place that applies it.
+// Called during boot and every loop so the engine stays commanded off.
+[[nodiscard]] bool handleAbort() {
+
+    if (!events.abort) {
+        return false;
+    }
+
+    requestedThrottle = 0;
+    enterFlightStage(FlightStage::Aborted); // Entry actions and message run once.
+
+    board::reportFlightStatus(flightStage, burnElapsedMs);
+    engine::setThrottle(requestedThrottle);
+
+    return true;
 }
 
 void setup() {
@@ -191,18 +204,13 @@ void setup() {
     }
 
 
-    // GO/NO-GO check
-    if (events.abort) {
-
-        enterFlightStage(FlightStage::Aborted);
-        logMessage(L_FATAL, "BOOT4", "FLIGHT ABORTED");
-
-    } else {
-
-        logMessage(L_STATE, "BOOT4", "SETUP COMPLETE");
-        enterFlightStage(FlightStage::WaitingForStart);
-
+    // GO/NO-GO: failed boot uses the same abort handler as the flight loop.
+    if (handleAbort()) {
+        return;
     }
+
+    logMessage(L_STATE, "BOOT4", "SETUP COMPLETE");
+    enterFlightStage(FlightStage::WaitingForStart);
 
     // Report flight telemetry separately from the engine command.
     board::reportFlightStatus(flightStage, burnElapsedMs);
@@ -231,12 +239,8 @@ void loop() {
         events.abort = true;
     }
 
-    if (events.abort) {
-
-        requestedThrottle = 0;
-        enterFlightStage(FlightStage::Aborted);
-        board::reportFlightStatus(flightStage, burnElapsedMs);
-        engine::setThrottle(requestedThrottle);
+    // Abort wins over start and prevents the normal sequence from running.
+    if (handleAbort()) {
         return;
     }
 
@@ -297,14 +301,16 @@ void loop() {
         requestedThrottle = 0;
         break;
 
-    // TODO: Build an abort function here seperate from boot.
-    // Boot should keep throttle zero and ABORT should execute planned in-flight abort procedures
     case FlightStage::Booting:
-    case FlightStage::Aborted:
 
-        // DEV For now, both boot AND abort just cut the engine
+        // Keep the engine off before a flight starts.
         requestedThrottle = 0;
 
+        break;
+
+    case FlightStage::Aborted:
+
+        // handleAbort() processes this stage before the switch.
         break;
     }
 
