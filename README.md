@@ -55,6 +55,13 @@ estimation, fuel use and later flight stages remain future work.
 
 ### Engine commands and telemetry
 
+Ground-station abort requests are consumed through `board::takeAbortRequest()`.
+The main sketch sets `events.abort = true` and uses its existing latched abort
+path to command zero throttle and report Aborted. Requests during boot are
+preserved, and abort wins over a start request in the same loop. HIL carries
+this input from the simulator's ABORT button; a real radio input remains future
+work. The transport does not choose flight stages or change throttle itself.
+
 The main sketch owns flight stages, burn timing and `requestedThrottle`. It calls
 `engine::setThrottle(requestedThrottle)` in `src/control/engine.*` for engine commands, and
 `board::reportFlightStatus(stage, burnElapsedMs)` separately for telemetry.

@@ -36,6 +36,7 @@ bool haveSample = false;
 bool beginRequested = false;
 bool setupReleased = false;
 bool startRequested = false;
+bool abortRequested = false;
 
 uint32_t transmitSequence = 0;
 uint32_t lastSampleReceivedMs = 0;
@@ -125,6 +126,16 @@ void handleHostControl() {
 
         break;
 
+    case hil::HostCommand::AbortFlight:
+
+        // Accept only this session's request, including while boot is finishing.
+        // The main sketch sets events.abort; transport does not run flight logic.
+        if (status.sessionId != 0 && control.sessionId == status.sessionId) {
+            abortRequested = true;
+        }
+
+        break;
+
     default:
 
         break;
@@ -185,7 +196,7 @@ void transportPoll() {
 
         hil::HeartbeatPayload heartbeat{};
         heartbeat.firmwareVersion = hil::FirmwareVersion;
-        heartbeat.capabilities = hil::SensorActuatorCapability | hil::TadpoleBootCapability;
+        heartbeat.capabilities = hil::SensorActuatorCapability | hil::TadpoleBootCapability | hil::AbortFlightCapability;
 
         const auto frame =
             hil::Encode(hil::PacketType::Heartbeat, heartbeat, transmitSequence, static_cast<uint64_t>(now) * 1000);
@@ -281,6 +292,14 @@ bool takeStartRequest() {
 
     // Each pending request can be consumed only once.
     startRequested = false;
+
+    return requested;
+}
+
+bool takeAbortRequest() {
+
+    const bool requested = abortRequested;
+    abortRequested = false;
 
     return requested;
 }

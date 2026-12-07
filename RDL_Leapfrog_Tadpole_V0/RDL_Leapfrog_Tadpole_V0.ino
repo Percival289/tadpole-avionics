@@ -49,11 +49,13 @@ void enterFlightStage(FlightStage next) {
     switch (next) {
 
     case FlightStage::Booting:
-        logMessage(L_STATE, "FLIGHT", "BOOTING");
+
+        logMessage(L_STATE, "BOOT", "BOOTING");
         break;
 
     case FlightStage::WaitingForStart:
-        logMessage(L_STATE, "FLIGHT", "READY FOR FLIGHT!!!");
+
+        logMessage(L_STATE, "PREFLIGHT", "READY FOR FLIGHT!!!");
         break;
 
     case FlightStage::InFlight: {
@@ -61,24 +63,27 @@ void enterFlightStage(FlightStage next) {
 
         // TODO: Open valves and start engine, etc.
 
-        char message[96];
-        std::snprintf(message, sizeof(message), "ENGINE BURN - %.0f%% throttle for %.3f seconds",
-                      static_cast<double>(BURN_THROTTLE * 100.0f), BURN_DURATION_MS / 1000.0);
-        logMessage(L_STATE, "FLIGHT", message);
+        logMessage(L_STATE, "FLIGHT", "ENGINE IGNITION");
         break;
+
     }
 
     case FlightStage::Complete:
 
         // TODO: Shutdown procedure goes here. Close valves etc.
 
-        logMessage(L_STATE, "FLIGHT", "COMPLETE - All systems safed");
+        logMessage(L_STATE, "COMPLETE", "All systems safed");
         break;
 
     case FlightStage::Aborted:
-        events.abort = true;
-        logMessage(L_FATAL, "FLIGHT", "ABORTED - engine OFF");
+
+        events.abort = true; // Double check that this is set
+        requestedThrottle = 0;
+        logMessage(L_FATAL, "ABORT", "engine OFF");
+
+
         break;
+
     }
 }
 
@@ -160,10 +165,10 @@ void setup() {
     sensors.allOk = sensors.allOk && imu1.read(primaryImu);
 
 
-    // ABORT if any sensors fail. In the flight loop there will be some non-required sensors where flight can continue
+    // Check if any sensors fail. In the flight loop there will be some non-required sensors where flight can continue
     logMessage(sensors.allOk ? L_PASS : L_FAIL, "BOOT3", sensors.allOk ? "OK" : "FAILED");
     if (!sensors.allOk)
-        events.abort = true;
+        events.abort = true; // ABORT
 
 
 
@@ -180,11 +185,17 @@ void setup() {
 
     board::takeStartRequest(); // This consumes one pending request to ignore any requests made during boot.
 
+    // Preserve a ground-station abort received while setup was running.
+    if (board::takeAbortRequest()) {
+        events.abort = true;
+    }
+
+
+    // GO/NO-GO check
     if (events.abort) {
 
-        // ABORT
-        logMessage(L_FATAL, "BOOT4", "FLIGHT ABORTED");
         enterFlightStage(FlightStage::Aborted);
+        logMessage(L_FATAL, "BOOT4", "FLIGHT ABORTED");
 
     } else {
 
@@ -202,6 +213,12 @@ void loop() {
 
     // Read events from board and check for start
     board::poll();
+
+    // External abort requests use the same latched abort path as sensor faults.
+    if (board::takeAbortRequest()) {
+        events.abort = true; // ABORT
+    }
+
     const bool startRequested = board::takeStartRequest();
     const uint32_t now = millis();
 
@@ -214,8 +231,7 @@ void loop() {
         events.abort = true;
     }
 
-
-    if (events.abort) { // ABORT
+    if (events.abort) {
 
         requestedThrottle = 0;
         enterFlightStage(FlightStage::Aborted);

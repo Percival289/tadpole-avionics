@@ -20,6 +20,9 @@ bool usingHil();
 // The sketch decides whether the current flight stage allows it.
 bool takeStartRequest();
 
+// Read and clear a ground-station abort request. The sketch owns the abort action.
+bool takeAbortRequest();
+
 // Store the sketch's flight stage and elapsed burn time for telemetry.
 void reportFlightStatus(FlightStage stage, uint32_t burnElapsedMs);
 
