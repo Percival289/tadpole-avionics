@@ -91,6 +91,8 @@ void enterFlightStage(FlightStage next) {
         return false;
     }
 
+    // Cut throttle
+    // TODO: Close
     requestedThrottle = 0;
     enterFlightStage(FlightStage::Aborted); // Entry actions and message run once.
 
@@ -200,11 +202,11 @@ void setup() {
 
     // Preserve a ground-station abort received while setup was running.
     if (board::takeAbortRequest()) {
-        events.abort = true;
+        events.abort = true; // ABORT
     }
 
 
-    // GO/NO-GO: failed boot uses the same abort handler as the flight loop.
+    // GO/NO-GO: check for abort condition
     if (handleAbort()) {
         return;
     }
@@ -239,10 +241,8 @@ void loop() {
         events.abort = true;
     }
 
-    // Abort wins over start and prevents the normal sequence from running.
-    if (handleAbort()) {
-        return;
-    }
+    // Abort takes priority over start and prevents the normal sequence from running
+    if (handleAbort()) { return; }
 
     // ================================ FLIGHT SEQUENCE ===================================
 
