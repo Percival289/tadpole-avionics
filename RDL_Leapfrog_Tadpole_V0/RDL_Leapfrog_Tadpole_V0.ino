@@ -3,6 +3,7 @@
 // Device/board interfaces keep hardware and HIL transport out of this file.
 #include "src/core/state.h"
 #include "src/core/logger.h"
+#include "src/control/engine.h"
 #include "src/devices/imu/lf_mpu6050.h"
 #include "src/platform/board.h"
 #include <cstdio>
@@ -90,7 +91,8 @@ void setup() {
 
     // DEV these need to be changed
     requestedThrustN = 0;
-    board::publishFlightOutputs(flightStage, burnElapsedMs, requestedThrustN);
+    board::reportFlightStatus(flightStage, burnElapsedMs);
+    engine::setThrust(requestedThrustN);
 
 
     Serial.begin(115200); // Begin serial monitor
@@ -180,8 +182,9 @@ void setup() {
         enterFlightStage(FlightStage::WaitingForStart);
     }
 
-    // Publish the current flight stage, burn time and requested thrust.
-    board::publishFlightOutputs(flightStage, burnElapsedMs, requestedThrustN);
+    // Report flight telemetry separately from the engine command.
+    board::reportFlightStatus(flightStage, burnElapsedMs);
+    engine::setThrust(requestedThrustN);
 }
 
 void loop() {
@@ -204,7 +207,8 @@ void loop() {
 
         requestedThrustN = 0;
         enterFlightStage(FlightStage::Aborted);
-        board::publishFlightOutputs(flightStage, burnElapsedMs, requestedThrustN);
+        board::reportFlightStatus(flightStage, burnElapsedMs);
+        engine::setThrust(requestedThrustN);
         return;
     }
 
@@ -269,8 +273,9 @@ void loop() {
         break;
     }
 
-    // Publish the current flight stage, burn time and requested thrust.
-    board::publishFlightOutputs(flightStage, burnElapsedMs, requestedThrustN);
+    // Report flight telemetry separately from the engine command.
+    board::reportFlightStatus(flightStage, burnElapsedMs);
+    engine::setThrust(requestedThrustN);
 }
 
 // Check sensor health and log a message.

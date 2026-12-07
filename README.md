@@ -51,6 +51,20 @@ estimation, fuel use and later flight stages remain future work.
 
 ## Technical Info
 
+### Engine commands and telemetry
+
+The main sketch owns flight stages, burn timing and requested thrust. It calls
+`engine::setThrust(newtons)` in `src/control/engine.*` for engine commands, and
+`board::reportFlightStatus(stage, burnElapsedMs)` separately for telemetry.
+The former combined `publishFlightOutputs()` function has been removed.
+
+The engine module currently forwards thrust unchanged through
+`src/platform/engine_output.h`. Its HIL adapter remains beside the existing
+USB transport in `board.cpp`, sharing the same timestamps and packet sequence.
+Real engine output remains unimplemented. Future engine regulation belongs in
+the engine module; valve and TVC control can have their own modules. No new
+control law, flight sequence, packet format or hardware output is introduced.
+
 ### VS Code build/upload
 
 Open this `tadpole-avionics` folder as the VS Code workspace. The checked-in

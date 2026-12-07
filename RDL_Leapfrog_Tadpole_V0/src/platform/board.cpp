@@ -1,4 +1,5 @@
 #include "board.h"
+#include "engine_output.h"
 #include "device_bus.h"
 #include "imu_registers.h"
 #include "../core/state.h"
@@ -293,16 +294,15 @@ void reportFlightStatus(FlightStage stage, uint32_t burnElapsedMs) {
 
 }
 
-void publishFlightOutputs(FlightStage stage, uint32_t burnElapsedMs, float thrustNewtons) {
-
-    reportFlightStatus(stage, burnElapsedMs);
-    setEngineThrust(thrustNewtons);
-
 }
 
-void setEngineThrust(float newtons) {
+// Keep the output adapter beside the HIL transport so it can use the same
+// connection, sensor timestamps and packet sequence without another manager.
+namespace engine_output {
 
-    // The sketch owns the throttle schedule and burn timer.
+void writeThrust(float newtons) {
+
+    // Report the requested command as telemetry; this is not measured thrust.
     status.commandedThrustN = newtons;
 
     // Real valve and engine output drivers are not implemented yet.
